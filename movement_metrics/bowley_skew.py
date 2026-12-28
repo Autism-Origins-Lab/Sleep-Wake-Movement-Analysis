@@ -3,7 +3,7 @@ import numpy as np
 
 def bowley_skew(x):
     if len(x) < 4:
-        return None
+        return np.nan
 
     q1 = np.percentile(x, 25)
     q2 = np.percentile(x, 50)
@@ -12,7 +12,7 @@ def bowley_skew(x):
     denominator = q3 - q1
 
     if denominator == 0:
-        return None
+        return np.nan
 
     return (q3 + q1 - 2*q2) / denominator
 
