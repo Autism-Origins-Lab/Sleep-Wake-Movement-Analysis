@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# All data folders & files
+data/
+!/data/
+/data/*
+!/data/README.md
+*.h5
+*.csv
+*.xlsx
+*.json
