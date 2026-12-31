@@ -231,3 +231,6 @@ data/
 *.csv
 *.xlsx
 *.json
+
+# Legacy code
+legacy/
