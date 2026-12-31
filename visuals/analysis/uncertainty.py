@@ -79,12 +79,11 @@ def umbrella_stage(label):
     raise ValueError(f"Label not found: {value}")
 
 
-def extract_patient_id(folder_name):
-    """Extract HR792665 from 'DATASET - HR - 792665 - 2-10-2025'."""
+def extract_patient_id(folder_name, group):
     parts = folder_name.split(" - ")
-    if len(parts) < 3 or parts[1] not in GROUPS or not parts[2].strip():
+    if len(parts) != 2 or parts[0] != "DATASET" or not parts[1].strip():
         raise ValueError(f"Unrecognized patient folder name: {folder_name}")
-    return parts[1] + parts[2].strip()
+    return group + parts[1].strip()
 
 
 def discover_patients(data_root):
@@ -99,15 +98,19 @@ def discover_patients(data_root):
                 path.resolve() for path in patient.rglob("*") if path.is_file()
             )
             movement = [path for path in files if path.suffix.casefold() == ".h5"]
+            
             sleep = [
-                path for path in files if path.name.casefold() == "sleep profile.txt"
+                path for path in files
+                if path.stem.casefold().replace("_", " ").startswith("sleep profile")
+                and path.suffix.casefold() == ".txt"
             ]
+            
             if len(movement) != 1 or len(sleep) != 1:
                 raise ValueError(
                     f"{patient}: expected exactly one H5 file and one Sleep profile.txt; "
                     f"found {len(movement)} H5 files and {len(sleep)} sleep profiles."
                 )
-            patient_id = extract_patient_id(patient.name)
+            patient_id = extract_patient_id(patient.name, group)
             patients.append(PatientFiles(patient_id, group, movement[0], sleep[0]))
     return patients
 
