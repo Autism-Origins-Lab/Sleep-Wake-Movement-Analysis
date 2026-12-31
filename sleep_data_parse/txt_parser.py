@@ -2,9 +2,7 @@ from datetime import datetime
 import numpy as np
 
 # should only containt the format of the sleep profile txt file
-time_formats = (
-
-)
+time_formats = ("%H:%M:%S,%f",)
 
 def parse_sleep_profile(sleep_file):
     sleep_stages = []
@@ -44,7 +42,7 @@ def parse_sleep_profile(sleep_file):
         if recording_start is None:
             raise ValueError(" No Start Time found in sleep profile. ")
 
-        timestamps_dt = np.array(timestamps, dtype="datatime64[us]")
+        timestamps_dt = np.array(timestamps, dtype="datetime64[us]")
         sleep_stages_dt = np.array(sleep_stages, dtype=str)
 
         return timestamps_dt, sleep_stages_dt, recording_start
