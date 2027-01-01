@@ -25,10 +25,12 @@ Call `analyze_cohort(data_root, max_workers=None)` from the repository root. It 
 | `results_df` | One row per patient with Awake and Sleep metrics and whole-recording CoV and skewness. |
 | `summaries` | Cohort counts, means, standard errors, and 95% confidence intervals by metric and state. |
 | `comparisons` | HR minus LR differences, Welch's t-tests, and pooled-variance Bayes factors. |
-| `within_group` | Paired Awake minus Sleep comparisons and Bayes factors within each cohort. |
+| `within_group` | Paired Wake minus Sleep comparisons, state means and SEM, and counts of paired and single-state participants within each cohort. |
 | `correlations` | Spearman correlations between paired Awake and Sleep values within each cohort. |
 
 `whole_recording_analysis(results_df)` summarizes whole-recording CoV and skewness across cohorts. `mean_confidence_ellipse(pairs)` provides confidence ellipse parameters for paired Awake and Sleep means.
+
+Within-cohort comparisons use complete, finite Wake and Sleep measurements matched by participant ID for each measure. They report two-sided paired t-tests and Pingouin's paired JZS BF10 with its default prior. The p-values are unadjusted. P-values and BF10 are undefined with fewer than two pairs or constant paired differences. State SEM uses the sample standard deviation divided by the square root of the number of complete pairs.
 
 Once the [text sleep-profile parser](../../sleep_data_parse/README.md#current-status) supports the input files, run the analysis in a Python session from the repository root.
 

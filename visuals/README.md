@@ -1,6 +1,6 @@
 # Sleep and movement visualization
 
-The PySide6 desktop app compares accelerometer-derived movement metrics between the high-risk (HR) and low-risk (LR) cohorts during awake and sleep periods. It displays group comparisons, whole-recording statistics, and confidence ellipses, and can export result tables as a text report.
+The PySide6 desktop app compares accelerometer-derived movement metrics between the high-risk (HR) and low-risk (LR) cohorts during awake and sleep periods. It displays group comparisons and whole-recording statistics, and can export result tables as a text report.
 
 ## Launch
 
