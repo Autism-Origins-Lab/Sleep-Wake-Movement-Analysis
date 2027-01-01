@@ -26,16 +26,8 @@ from visuals.analysis.sleep_vs_awake import available_sensors, date_sleep_times
 DATA_ROOT = Path(__file__).resolve().parents[2] / "data"
 GROUPS = ("HR", "LR")
 STATES = ("Awake", "Sleep")
-METRIC_COLUMNS = [
-    "cov_awake",
-    "cov_sleep",
-    "skew_awake",
-    "skew_sleep",
-    "mag_awake",
-    "mag_sleep",
-    "vel_awake",
-    "vel_sleep",
-]
+METRICS = ("cov", "skew", "mag", "vel")
+METRIC_COLUMNS = [f"{metric}_{state.lower()}" for metric in METRICS for state in STATES]
 
 
 WHOLE_RECORDING_COLUMNS = ["cov_overall", "skew_overall"]
@@ -261,6 +253,29 @@ def whole_recording_analysis(results, group: str | None = None) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def participant_state_values(results, group, metric):
+    """Return finite Wake and Sleep values aligned by patient ID within a cohort.
+
+    Batch results use the patient ID as the index. DataFrames with an explicit
+    patient_id column are also supported. For repeated IDs, merge complementary
+    values and treat conflicting values in the same state as missing.
+    """
+    columns = [f"{metric}_{state.lower()}" for state in STATES]
+    if results.empty:
+        return pd.DataFrame(columns=columns, dtype=float)
+    patients = results.loc[results["group"].eq(group)]
+    if "patient_id" in patients:
+        patients = patients.set_index("patient_id")
+    values = (
+        patients.loc[patients.index.notna()].reindex(columns=columns)
+        .astype(float).replace([np.inf, -np.inf], np.nan)
+    )
+    if not values.index.is_unique:
+        by_patient = values.groupby(level=0, sort=False)
+        values = by_patient.first().where(by_patient.nunique() <= 1)
+    return values
+
+
 def uncertainty_analysis(results):
     """
     Calculate group summaries (mean, SEM, 95% CI), Welch's t-test and pooled
@@ -272,13 +287,14 @@ def uncertainty_analysis(results):
     else:
         group_df = pd.DataFrame([asdict(result) for result in results])
 
-    if group_df.empty:
-        raise ValueError("No patient results provided.")
-
-    metrics = ("cov", "skew", "mag", "vel")
+    if group_df.empty and "group" not in group_df:
+        group_df["group"] = pd.Series(dtype=str)
     columns = [
-        f"{metric}_{state}" for metric in metrics for state in ("sleep", "awake")
+        f"{metric}_{state}" for metric in METRICS for state in ("sleep", "awake")
     ]
+    group_df[columns] = (
+        group_df.reindex(columns=columns).astype(float).replace([np.inf, -np.inf], np.nan)
+    )
 
     summaries = []
     comparisons = []
@@ -368,11 +384,14 @@ def uncertainty_analysis(results):
         comparisons.append(row)
 
     for group in GROUPS:
-        for metric in metrics:
+        for metric in METRICS:
             awake, sleep = f"{metric}_awake", f"{metric}_sleep"
-            paired = group_df.loc[group_df["group"].eq(group), [awake, sleep]].dropna()
+            values = participant_state_values(group_df, group, metric)
+            paired = values.dropna()
             diff = paired[awake] - paired[sleep]
             n_pairs = len(paired)
+            means = paired.mean()
+            errors = sem(paired, axis=0, ddof=1) if n_pairs >= 2 else (np.nan, np.nan)
 
             row = {
                 "group": group,
@@ -394,6 +413,12 @@ def uncertainty_analysis(results):
                     np.nan,
                 ),
                 "status": "insufficient_patients",
+                "wake_mean": float(means[awake]),
+                "wake_sem": float(errors[0]),
+                "sleep_mean": float(means[sleep]),
+                "sleep_sem": float(errors[1]),
+                "n_wake_only": int(values[awake].count()) - n_pairs,
+                "n_sleep_only": int(values[sleep].count()) - n_pairs,
             }
 
             if n_pairs >= 2:
@@ -428,11 +453,6 @@ def uncertainty_analysis(results):
                     )
 
             within_group.append(row)
-
-    for group in GROUPS:
-        for metric in metrics:
-            awake, sleep = f"{metric}_awake", f"{metric}_sleep"
-            paired = group_df.loc[group_df["group"].eq(group), [awake, sleep]].dropna()
 
             rho = np.nan
             p_value = np.nan

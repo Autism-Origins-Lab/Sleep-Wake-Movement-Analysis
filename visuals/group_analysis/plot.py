@@ -4,7 +4,7 @@ from matplotlib.backends.backend_qt import NavigationToolbar2QT
 
 from shiboken6 import isValid
 
-from visuals.analysis.uncertainty import GROUPS, STATES, mean_confidence_interval
+from visuals.analysis.uncertainty import GROUPS, STATES, participant_state_values
 
 COHORT_METRICS = (
     ("cov", "Robust CoV (IQR / median)"),
@@ -12,6 +12,17 @@ COHORT_METRICS = (
     ("mag", "Acceleration Magnitude"),
     ("vel", "Estimated Velocity"),
 )
+COHORT_COLORS = {"HR": "#d95f02", "LR": "#1b9e77"}
+COHORT_NAMES = {"HR": "High Risk", "LR": "Low Risk"}
+STATE_LABELS = ("Wake", "Sleep")
+STATE_COLORS = ("#327fbd", "#8a4c98")
+METRIC_AXIS_LABELS = {
+    "cov": "CoV (unitless)",
+    "skew": "Skewness (unitless)",
+    "mag": "Acceleration magnitude\n(source units)",
+    "vel": "Estimated velocity\n(source acceleration units × s)",
+}
+
 
 class PlotCanvas(FigureCanvasQTAgg):
     def _draw_idle(self):
@@ -20,15 +31,26 @@ class PlotCanvas(FigureCanvasQTAgg):
             super()._draw_idle()
 
 
+def _plot_points_and_mean(ax, position, values, mean, sem, color, rng, label=None):
+    if len(values):
+        jitter = rng.uniform(-0.04, 0.04, size=len(values))
+        ax.scatter(position + jitter, values, color=color, alpha=0.45, s=24, zorder=2)
+    if np.isfinite(mean):
+        ax.errorbar(
+            position, mean, yerr=sem if np.isfinite(sem) else None, fmt="o",
+            color=color, markersize=7, capsize=4, linewidth=1.8, label=label, zorder=3,
+        )
+
+
 def plot_group_means(figure, results_df, summaries, comparisons):
     if results_df is None or summaries is None or comparisons is None:
         return
-    colors = {"HR": "#d95f02", "LR": "#1b9e77"}
     offsets = {"HR": -0.15, "LR": 0.15}
     rng = np.random.default_rng(0)
 
     summary_lookup = summaries.set_index(["metric_state", "group"])
     comp_lookup = comparisons.set_index("metric_state")
+    results_df = results_df.reindex(columns=["group", *comp_lookup.index])
 
     axes = figure.subplots(2, 2)
     for ax, (prefix, title) in zip(axes.flat, COHORT_METRICS):
@@ -39,35 +61,14 @@ def plot_group_means(figure, results_df, summaries, comparisons):
                 vals = (
                     results_df.loc[results_df["group"].eq(group), col]
                     .dropna()
-                    .to_numpy()
+                    .to_numpy(dtype=float)
                 )
-                if len(vals):
-                    jitter = rng.uniform(-0.04, 0.04, size=len(vals))
-                    ax.scatter(
-                        x_pos + jitter,
-                        vals,
-                        color=colors[group],
-                        alpha=0.45,
-                        s=24,
-                        zorder=2,
-                    )
-
+                vals = vals[np.isfinite(vals)]
                 row = summary_lookup.loc[(col, group)]
-                mean = row["mean"]
-                if np.isfinite(mean):
-                    yerr = row["sem"] if np.isfinite(row["sem"]) else 0.0
-                    ax.errorbar(
-                        x_pos,
-                        mean,
-                        yerr=yerr,
-                        fmt="o",
-                        color=colors[group],
-                        markersize=7,
-                        capsize=4,
-                        linewidth=1.8,
-                        label=group if state_idx == 0 else None,
-                        zorder=3,
-                    )
+                _plot_points_and_mean(
+                    ax, x_pos, vals, row["mean"], row["sem"], COHORT_COLORS[group],
+                    rng, label=group if state_idx == 0 else None,
+                )
 
             comp = comp_lookup.loc[col]
             if comp["status"] == "ok":
@@ -104,105 +105,61 @@ def plot_group_means(figure, results_df, summaries, comparisons):
         figure.legend(handles, labels, loc="upper right", frameon=True)
 
 
-def plot_within_group(figure, results_df, within_group):
-    if results_df is None or within_group is None:
-        return
-    colors = {"HR": "#d95f02", "LR": "#1b9e77"}
+def plot_within_group(figures, results_df, within_group):
+    """Plot paired Wake and Sleep values with a common y scale per measure."""
     lookup = within_group.set_index(["group", "metric"])
-    axes = figure.subplots(2, 2)
+    for group in GROUPS:
+        figure = figures[group]
+        figure.clear()
+        figure.set_layout_engine("constrained")
+        figure.suptitle(f"{COHORT_NAMES[group]} — Wake vs. Sleep", fontsize=14)
+        axes = figure.subplots(2, 2)
+        rng = np.random.default_rng(0)
 
-    for ax, (prefix, title) in zip(axes.flat, COHORT_METRICS):
-        columns = [f"{prefix}_{state.lower()}" for state in STATES]
-
-        for group_idx, group in enumerate(GROUPS):
-            # Match the complete patient pairs used by the paired test.
-            paired = results_df.loc[
-                results_df["group"].eq(group), columns
-            ].dropna()
-
-            positions = np.array([0, 1]) + group_idx * 3
-            color = colors[group]
-
-            # Connect each patient's Awake and Sleep measurements.
-            for values in paired.to_numpy():
-                ax.plot(
-                    positions,
-                    values,
-                    color=color,
-                    alpha=0.18,
-                    linewidth=0.8,
-                )
-
-            centers, margins = mean_confidence_interval(paired.to_numpy(dtype=float))
-            for state_idx, column in enumerate(columns):
-                values = paired[column]
-                if values.empty:
-                    continue
-
-                x_pos = positions[state_idx]
-                ax.scatter(
-                    np.full(len(values), x_pos),
-                    values,
-                    color=color,
-                    alpha=0.45,
-                    s=24,
-                    zorder=2,
-                )
-
-                margin = float(margins[state_idx]) if len(values) >= 2 else None
-
-                ax.errorbar(
-                    x_pos,
-                    centers[state_idx],
-                    yerr=margin,
-                    fmt="o",
-                    color=color,
-                    markersize=7,
-                    capsize=4,
-                    linewidth=1.8,
-                    zorder=3,
-                )
-
+        for ax, (prefix, title) in zip(axes.flat, COHORT_METRICS):
+            paired = participant_state_values(results_df, group, prefix).dropna()
             row = lookup.loc[(group, prefix)]
 
-            if row["status"] == "ok":
-                bf = row["bf10_paired"]
-                bf_text = f"BF10={bf:.2g}" if np.isfinite(bf) else "BF10=n/a"
-                stats_text = f"paired p={row['p_value']:.3g}\n{bf_text}"
-            elif row["status"] == "zero_variance_differences":
-                stats_text = "constant differences\npaired test undefined"
+            for position, (column, label, color) in enumerate(
+                zip(paired.columns, STATE_LABELS, STATE_COLORS)
+            ):
+                state = label.lower()
+                _plot_points_and_mean(
+                    ax, position, paired[column].to_numpy(), row[f"{state}_mean"],
+                    row[f"{state}_sem"], color, rng,
+                )
+
+            p_value, bf = row["p_value"], row["bf10_paired"]
+            p_text = f"{p_value:.3g}" if np.isfinite(p_value) else "n/a"
+            bf_text = f"{bf:.2g}" if np.isfinite(bf) else "n/a"
+            n_pairs = int(row["n_pairs"])
+            if row["status"] == "zero_variance_differences":
+                sample_text = f"n={n_pairs}, constant differences"
             else:
-                stats_text = "insufficient pairs"
-
-            ax.text(
-                positions.mean(),
-                0.97,
-                f"{group} (n={int(row['n_pairs'])})\n{stats_text}",
-                transform=ax.get_xaxis_transform(),
-                ha="center",
-                va="top",
-                fontsize=8,
-                bbox={
-                    "boxstyle": "round,pad=0.2",
-                    "fc": "white",
-                    "alpha": 0.8,
-                },
+                sample_text = f"n={n_pairs} paired"
+            ax.set_title(
+                f"{title}\nPaired p={p_text}   BF10={bf_text}   {sample_text}", fontsize=10,
             )
+            if not n_pairs:
+                ax.text(0.5, 0.5, "No complete pairs", ha="center", transform=ax.transAxes)
 
-        ax.set_title(title, fontsize=10)
-        ax.set_xticks([0, 1, 3, 4])
-        ax.set_xticklabels(
-            [f"{group}\n{state}" for group in GROUPS for state in STATES]
-        )
-        ax.set_xlim(-0.5, 4.5)
-        ax.grid(axis="y", linestyle=":", alpha=0.5)
-        ax.margins(y=0.3)
+            ax.set_xticks(range(len(STATE_LABELS)), STATE_LABELS)
+            ax.set_xlim(-0.5, len(STATE_LABELS) - 0.5)
+            ax.set_ylabel(METRIC_AXIS_LABELS[prefix])
+            ax.grid(axis="y", linestyle=":", alpha=0.5)
+            ax.margins(y=0.15)
+
+    for matching_axes in zip(*(figures[group].axes for group in GROUPS)):
+        limits = [ax.get_ylim() for ax in matching_axes if ax.has_data()]
+        if limits:
+            bottom, top = zip(*limits)
+            for ax in matching_axes:
+                ax.set_ylim(min(bottom), max(top))
 
 
 def plot_correlations(figure, results_df, correlations):
     if results_df is None or correlations is None:
         return
-    colors = {"HR": "#d95f02", "LR": "#1b9e77"}
     corr_lookup = correlations.set_index(["group", "metric"])
 
     axes = figure.subplots(2, 2)
@@ -210,9 +167,7 @@ def plot_correlations(figure, results_df, correlations):
         awake_col = f"{prefix}_awake"
         sleep_col = f"{prefix}_sleep"
         for group in GROUPS:
-            paired = results_df.loc[
-                results_df["group"].eq(group), [awake_col, sleep_col]
-            ].dropna()
+            paired = participant_state_values(results_df, group, prefix).dropna()
             c_row = corr_lookup.loc[(group, prefix)]
             rho = c_row["spearman_rho"]
             p_val = c_row["p_value"]
@@ -225,7 +180,7 @@ def plot_correlations(figure, results_df, correlations):
             ax.scatter(
                 paired[awake_col],
                 paired[sleep_col],
-                color=colors[group],
+                color=COHORT_COLORS[group],
                 alpha=0.8,
                 s=36,
                 label=label,

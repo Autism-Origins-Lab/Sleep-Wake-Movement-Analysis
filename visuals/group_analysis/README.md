@@ -1,6 +1,6 @@
-# HR vs LR cohort analysis
+# Cohort Analysis
 
-This PySide6 desktop app compares accelerometer-derived movement metrics between the high-risk (HR) and low-risk (LR) cohorts during awake and sleep periods.
+This PySide6 desktop app compares accelerometer-derived movement metrics between the high-risk (HR) and low-risk (LR) cohorts and compares Wake with Sleep within each cohort.
 
 ## Run the app
 
@@ -20,9 +20,9 @@ Put each patient under `data/HR/` or `data/LR/`. Name each patient folder `DATAS
 ## Review and export results
 
 1. Set **Workers** to choose how many processes the analysis can use.
-2. Click **Run HR vs LR Analysis** and wait for the results.
-3. Use **State Comparisons** to view group means or Spearman correlations. Use **Whole Recording (Sleep + Awake)** for whole-recording CoV and skewness, and **Awake vs Sleep Confidence Ellipses** to compare group means and their uncertainty.
-4. Review the result tables or click **Export results.txt** to save them locally.
+2. Click **Run Cohort Analysis** and wait for the results.
+3. Use **Between Cohorts (HR vs LR)** to view group means or Spearman correlations. Use **Within Cohorts (Wake vs Sleep)** to see the four measures for High Risk and Low Risk in separate figures. The dots, means, and SEM in each subplot use the participants with measurements in both states for that measure. Use **Whole Recording (Sleep + Awake)** for whole-recording CoV and skewness.
+4. Click **View Results** to open the numerical tables in a separate window or **Export results.txt** to save them locally.
 
 ## Code layout
 

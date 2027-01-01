@@ -1,8 +1,8 @@
 import os
 from pathlib import Path
+from typing import SupportsFloat, SupportsInt, cast
 
 from matplotlib.figure import Figure
-from matplotlib.patches import Ellipse
 
 import numpy as np
 import pandas as pd
@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
@@ -17,7 +18,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSpinBox,
-    QSplitter,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -28,18 +28,17 @@ from PySide6.QtWidgets import (
 from visuals.analysis.uncertainty import (
     DATA_ROOT,
     GROUPS,
-    STATES,
     WHOLE_RECORDING_COLUMNS,
-    mean_confidence_ellipse,
-    mean_confidence_interval,
 )
 
 from .plot import (
     COHORT_METRICS,
+    COHORT_NAMES,
     NavigationToolbar2QT,
     PlotCanvas,
     plot_correlations,
     plot_group_means,
+    plot_within_group,
 )
 from .worker import CohortAnalysisWorker
 
@@ -47,9 +46,54 @@ from .worker import CohortAnalysisWorker
 COHORT_PLOT_MEANS = "means"
 COHORT_PLOT_CORR = "correlations"
 
+RESULT_COLUMN_LABELS = {
+    "patient_id": "Patient ID",
+    "group": "Cohort",
+    "metric": "Measure",
+    "metric_state": "Measure and state",
+    "n": "Patients",
+    "n_patients": "Patients",
+    "n_hr": "HR patients",
+    "n_lr": "LR patients",
+    "n_pairs": "Pairs",
+    "n_wake_only": "Wake only",
+    "n_sleep_only": "Sleep only",
+    "mean": "Mean",
+    "sem": "SEM",
+    "wake_mean": "Wake mean",
+    "wake_sem": "Wake SEM",
+    "sleep_mean": "Sleep mean",
+    "sleep_sem": "Sleep SEM",
+    "difference_hr_minus_lr": "Mean difference (HR − LR)",
+    "mean_diff_awake_minus_sleep": "Mean difference (Wake − Sleep)",
+    "sem_diff": "Difference SEM",
+    "ci_lower": "95% CI lower",
+    "ci_upper": "95% CI upper",
+    "comparison": "Comparison",
+    "t_welch": "Welch t",
+    "t_paired": "Paired t",
+    "df": "df",
+    "p_value": "p-value",
+    "bf10_pooled": "BF10",
+    "bf10_paired": "BF10",
+    "spearman_rho": "Spearman ρ",
+    "status": "Status",
+    "test_status": "Status",
+    **{
+        f"{metric}_{state}": f"{measure} ({label})"
+        for metric, measure in COHORT_METRICS
+        for state, label in (("awake", "Wake"), ("sleep", "Sleep"))
+    },
+    **{
+        f"{metric}_overall": f"{measure} (whole recording)"
+        for metric, measure in COHORT_METRICS
+        if f"{metric}_overall" in WHOLE_RECORDING_COLUMNS
+    },
+}
+
 
 class CohortAnalysisPanel(QWidget):
-    """Runs and plots the HR vs LR cohort statistics from the batch script."""
+    """Runs and plots the between-cohort and within-cohort batch statistics."""
 
     analysis_finished = Signal()
 
@@ -68,13 +112,18 @@ class CohortAnalysisPanel(QWidget):
         layout = QVBoxLayout(self)
 
         controls = QHBoxLayout()
-        self.run_button = QPushButton("Run HR vs LR Analysis")
+        self.run_button = QPushButton("Run Cohort Analysis")
         self.run_button.clicked.connect(self._start_analysis)
         controls.addWidget(self.run_button)
 
         self.export_button = QPushButton("Export results.txt")
         self.export_button.setEnabled(False)
         self.export_button.clicked.connect(self._export_report)
+
+        self.results_button = QPushButton("View Results")
+        self.results_button.setEnabled(False)
+        self.results_button.clicked.connect(self._show_results)
+        controls.addWidget(self.results_button)
         controls.addWidget(self.export_button)
 
         controls.addWidget(QLabel("Workers"))
@@ -104,8 +153,6 @@ class CohortAnalysisPanel(QWidget):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
 
-        splitter = QSplitter(Qt.Orientation.Vertical)
-
         plot_container = QWidget()
         plot_layout = QVBoxLayout(plot_container)
         plot_layout.setContentsMargins(0, 0, 0, 0)
@@ -115,7 +162,7 @@ class CohortAnalysisPanel(QWidget):
         axis.text(
             0.5,
             0.5,
-            "Click 'Run HR vs LR Analysis' to compute and plot cohort statistics",
+            "Click ‘Run Cohort Analysis’ to compute and plot cohort statistics",
             ha="center",
             transform=axis.transAxes,
             fontsize=11,
@@ -125,7 +172,39 @@ class CohortAnalysisPanel(QWidget):
         plot_layout.addWidget(self.canvas, stretch=1)
         plot_layout.addWidget(NavigationToolbar2QT(self.canvas, self))
         self.plot_tabs = QTabWidget()
-        self.plot_tabs.addTab(plot_container, "State Comparisons")
+        self.plot_tabs.addTab(plot_container, "Between Cohorts (HR vs LR)")
+
+        within_container = QWidget()
+        within_layout = QVBoxLayout(within_container)
+        description = QLabel(
+            "Each plot includes participants with both Wake and Sleep measurements for that measure. "
+            "Large markers show means and error bars show SEM."
+        )
+        description.setWordWrap(True)
+        within_layout.addWidget(description)
+        cohort_tabs = QTabWidget()
+        self.within_figures = {}
+        self.within_canvases = {}
+        for group in GROUPS:
+            container = QWidget()
+            cohort_layout = QVBoxLayout(container)
+            cohort_layout.setContentsMargins(0, 0, 0, 0)
+            figure = Figure(figsize=(12, 6), dpi=100)
+            axis = figure.add_subplot(111)
+            axis.set_axis_off()
+            axis.text(
+                0.5, 0.5, "Run Cohort Analysis to compare Wake and Sleep",
+                ha="center", transform=axis.transAxes,
+            )
+            canvas = PlotCanvas(figure)
+            canvas.setMinimumHeight(340)
+            cohort_layout.addWidget(canvas, stretch=1)
+            cohort_layout.addWidget(NavigationToolbar2QT(canvas, self))
+            cohort_tabs.addTab(container, COHORT_NAMES[group])
+            self.within_figures[group] = figure
+            self.within_canvases[group] = canvas
+        within_layout.addWidget(cohort_tabs, stretch=1)
+        self.plot_tabs.addTab(within_container, "Within Cohorts (Wake vs Sleep)")
 
         whole_recording_container = QWidget()
         whole_recording_layout = QVBoxLayout(whole_recording_container)
@@ -140,7 +219,7 @@ class CohortAnalysisPanel(QWidget):
         whole_axis = self.whole_recording_figure.add_subplot(111)
         whole_axis.set_axis_off()
         whole_axis.text(
-            0.5, 0.5, "Run HR vs LR Analysis to calculate whole-recording CoV and skew",
+            0.5, 0.5, "Run Cohort Analysis to calculate whole-recording CoV and skew",
             ha="center", transform=whole_axis.transAxes,
         )
         self.whole_recording_canvas = PlotCanvas(self.whole_recording_figure)
@@ -151,36 +230,15 @@ class CohortAnalysisPanel(QWidget):
         )
         self.plot_tabs.addTab(whole_recording_container, "Whole Recording (Sleep + Awake)")
 
-        ellipse_container = QWidget()
-        ellipse_layout = QVBoxLayout(ellipse_container)
-        ellipse_description = QLabel(
-            "Awake (x) vs Sleep (y), separately for HR (blue) and LR (purple). "
-            "Ellipse centers show group means; crosshairs show marginal 95% confidence "
-            "intervals. Ellipse outlines are joint 95% confidence "
-            "regions for the means (Hotelling T-squared, assuming bivariate normality). "
-            "Paired p-values and BF10 test the mean "
-            "Awake - Sleep difference. Ellipses need at least 3 pairs and "
-            "non-collinear measurements."
-        )
-        ellipse_description.setWordWrap(True)
-        ellipse_layout.addWidget(ellipse_description)
-        self.ellipse_figure = Figure(figsize=(12, 8), dpi=100)
-        ellipse_axis = self.ellipse_figure.add_subplot(111)
-        ellipse_axis.set_axis_off()
-        ellipse_axis.text(
-            0.5, 0.5, "Run HR vs LR Analysis to plot Awake vs Sleep confidence ellipses",
-            ha="center", transform=ellipse_axis.transAxes,
-        )
-        self.ellipse_canvas = PlotCanvas(self.ellipse_figure)
-        self.ellipse_canvas.setMinimumHeight(500)
-        ellipse_layout.addWidget(self.ellipse_canvas, stretch=1)
-        ellipse_layout.addWidget(NavigationToolbar2QT(self.ellipse_canvas, self))
-        self.plot_tabs.addTab(ellipse_container, "Awake vs Sleep Confidence Ellipses")
         self.plot_tabs.currentChanged.connect(
             lambda index: self.plot_mode_box.setEnabled(index == 0)
         )
-        splitter.addWidget(self.plot_tabs)
+        layout.addWidget(self.plot_tabs, stretch=1)
 
+        self.results_dialog = QDialog(self)
+        self.results_dialog.setWindowTitle("Cohort Analysis Results")
+        self.results_dialog.resize(1120, 520)
+        results_layout = QVBoxLayout(self.results_dialog)
         self.table_tabs = QTabWidget()
         self.tables = {
             "summaries": self._make_table(),
@@ -190,9 +248,9 @@ class CohortAnalysisPanel(QWidget):
             "patients": self._make_table(),
             "whole_recording": self._make_table(),
         }
-        self.table_tabs.addTab(self.tables["comparisons"], "HR vs LR Comparisons")
+        self.table_tabs.addTab(self.tables["comparisons"], "Between Cohorts (HR vs LR)")
         self.table_tabs.addTab(
-            self.tables["within_group"], "Within-Group Awake vs Sleep"
+            self.tables["within_group"], "Within Cohorts (Wake vs Sleep)"
         )
         self.table_tabs.addTab(self.tables["summaries"], "Group Summaries")
         self.table_tabs.addTab(
@@ -202,10 +260,7 @@ class CohortAnalysisPanel(QWidget):
         self.table_tabs.addTab(
             self.tables["whole_recording"], "Whole Recording (Sleep + Awake)"
         )
-        splitter.addWidget(self.table_tabs)
-
-        splitter.setSizes([560, 320])
-        layout.addWidget(splitter, stretch=1)
+        results_layout.addWidget(self.table_tabs)
 
     @staticmethod
     def _make_table():
@@ -225,7 +280,9 @@ class CohortAnalysisPanel(QWidget):
         table.clear()
         table.setRowCount(len(df))
         table.setColumnCount(len(df.columns))
-        table.setHorizontalHeaderLabels([str(col) for col in df.columns])
+        table.setHorizontalHeaderLabels([
+            RESULT_COLUMN_LABELS.get(column, str(column)) for column in df.columns
+        ])
 
         for row_idx, row in enumerate(df.itertuples(index=False, name=None)):
             for col_idx, value in enumerate(row):
@@ -286,7 +343,7 @@ class CohortAnalysisPanel(QWidget):
         self.whole_recording = whole_recording
 
         self._populate_table(self.tables["comparisons"], comparisons)
-        self._populate_table(self.tables["within_group"], within_group)
+        self._populate_table(self.tables["within_group"], self._within_group_table(within_group))
         self._populate_table(self.tables["summaries"], summaries)
         self._populate_table(self.tables["correlations"], correlations)
         self._populate_table(self.tables["whole_recording"], whole_recording)
@@ -299,9 +356,12 @@ class CohortAnalysisPanel(QWidget):
             f"Completed cohort analysis: HR = {counts['HR']} patients, LR = {counts['LR']} patients."
         )
         self.export_button.setEnabled(True)
+        self.results_button.setEnabled(True)
         self._redraw_plot()
         self._redraw_whole_recording_plot()
-        self._redraw_ellipse_plot()
+        plot_within_group(self.within_figures, results_df, within_group)
+        for canvas in self.within_canvases.values():
+            canvas.draw_idle()
 
     @Slot(str)
     def _on_failed(self, message):
@@ -317,6 +377,37 @@ class CohortAnalysisPanel(QWidget):
         self.run_button.setEnabled(not self.closing)
         self.workers_box.setEnabled(not self.closing)
         self.analysis_finished.emit()
+
+    @Slot()
+    def _show_results(self):
+        between_table = (
+            "comparisons"
+            if self.plot_mode_box.currentData() == COHORT_PLOT_MEANS
+            else "correlations"
+        )
+        table = (between_table, "within_group", "whole_recording")[self.plot_tabs.currentIndex()]
+        self.table_tabs.setCurrentWidget(self.tables[table])
+        self.results_dialog.show()
+        self.results_dialog.raise_()
+        self.results_dialog.activateWindow()
+
+    @staticmethod
+    def _within_group_table(within_group):
+        table = within_group.copy()
+        table["group"] = table["group"].replace(COHORT_NAMES)
+        table["metric"] = table["metric"].replace(dict(COHORT_METRICS))
+        table["status"] = table["status"].replace({
+            "ok": "OK",
+            "insufficient_patients": "Fewer than 2 pairs",
+            "zero_variance_differences": "Constant differences",
+        })
+        columns = [
+            "group", "metric", "n_pairs", "p_value", "bf10_paired", "status",
+            "wake_mean", "wake_sem", "sleep_mean", "sleep_sem",
+            "mean_diff_awake_minus_sleep", "sem_diff", "t_paired", "df",
+            "ci_lower", "ci_upper", "n_wake_only", "n_sleep_only",
+        ]
+        return table[columns]
 
     @Slot()
     def _export_report(self):
@@ -337,7 +428,7 @@ class CohortAnalysisPanel(QWidget):
             return
         default_path = str(self.data_root.parent / "results.txt")
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save HR vs LR Report", default_path, "Text Files (*.txt)"
+            self, "Save Cohort Analysis Report", default_path, "Text Files (*.txt)"
         )
         if not path:
             return
@@ -384,7 +475,7 @@ class CohortAnalysisPanel(QWidget):
         figure.clear()
         axes = figure.subplots(1, 2)
         colors = {"HR": "#d95f02", "LR": "#1b9e77"}
-        lookup = summary.set_index(["group", "metric"])
+        lookup = summary.set_index(["group", "metric"], verify_integrity=True)
         for axis, metric, column, title in zip(
             axes,
             ("cov", "skew"),
@@ -395,8 +486,9 @@ class CohortAnalysisPanel(QWidget):
             for position, group in enumerate(GROUPS):
                 values = results.loc[results["group"].eq(group), column].to_numpy(dtype=float)
                 values = values[np.isfinite(values)]
-                row = lookup.loc[(group, metric)]
-                labels.append(f"{group}\n(n={int(row['n_patients'])})")
+                key = (group, metric)
+                n_patients = int(cast(SupportsInt, lookup.at[key, "n_patients"]))
+                labels.append(f"{group}\n(n={n_patients})")
                 if not len(values):
                     axis.text(
                         position, 0.5, "No valid patients", ha="center",
@@ -408,9 +500,11 @@ class CohortAnalysisPanel(QWidget):
                     position + jitter, values, color=colors[group], alpha=0.5,
                     s=32, zorder=2,
                 )
+                mean = float(cast(SupportsFloat, lookup.at[key, "mean"]))
+                sem = float(cast(SupportsFloat, lookup.at[key, "sem"]))
                 axis.errorbar(
-                    position, row["mean"],
-                    yerr=float(row["sem"]) if np.isfinite(row["sem"]) else None,
+                    position, mean,
+                    yerr=sem if np.isfinite(sem) else None,
                     fmt="D", color=colors[group], markersize=7, capsize=5,
                     linewidth=1.8, zorder=3,
                 )
@@ -423,99 +517,8 @@ class CohortAnalysisPanel(QWidget):
         figure.tight_layout()
         self.whole_recording_canvas.draw_idle()
 
-    def _redraw_ellipse_plot(self):
-        if self.results_df is None or self.within_group is None or self.closing:
-            return
-        figure = self.ellipse_figure
-        figure.clear()
-        axes = figure.subplots(2, 2)
-        colors = {"HR": "#327fbd", "LR": "#8a4c98"}
-        lookup = self.within_group.set_index(["group", "metric"])
-        for letter, axis, (metric, title) in zip("ABCD", axes.flat, COHORT_METRICS):
-            notes = []
-            group_labels = []
-            for group in GROUPS:
-                columns = [f"{metric}_awake", f"{metric}_sleep"]
-                pairs = self.results_df.loc[
-                    self.results_df["group"].eq(group), columns
-                ].to_numpy(dtype=float)
-                pairs = pairs[np.isfinite(pairs).all(axis=1)]
-                n = len(pairs)
-                color = colors[group]
-                row = lookup.loc[(group, metric)]
-                if row["status"] == "ok":
-                    bf = row["bf10_paired"]
-                    bf_text = f"{bf:.2g}" if np.isfinite(bf) else "n/a"
-                    notes.append(f"{group}: paired p={row['p_value']:.3g} (BF10={bf_text})")
-                elif row["status"] == "zero_variance_differences":
-                    notes.append(f"{group}: paired test undefined (constant differences)")
-                else:
-                    notes.append(f"{group}: paired test unavailable (need 2 pairs)")
-
-                if n:
-                    center, margins = mean_confidence_interval(pairs)
-                    if n >= 2:
-                        axis.errorbar(
-                            *center, xerr=margins[0], yerr=margins[1], fmt="none",
-                            ecolor=color, elinewidth=1.2, capsize=0, alpha=0.85,
-                        )
-                    else:
-                        axis.plot(*center, marker="+", color=color, markersize=10)
-                    label_anchor = center.copy()
-                geometry = mean_confidence_ellipse(pairs)
-                if geometry is not None:
-                    center, lengths, angle = geometry
-                    axis.add_patch(Ellipse(
-                        xy=center, width=lengths[0], height=lengths[1], angle=angle,
-                        facecolor="none", edgecolor=color, linewidth=1.8,
-                    ))
-                    # Position direct labels at the top/bottom of the ellipse.
-                    theta = np.radians(angle)
-                    half_height = np.hypot(lengths[0] * np.sin(theta),
-                                           lengths[1] * np.cos(theta)) / 2
-                    label_anchor[1] += half_height * (-1 if group == "HR" else 1)
-                else:
-                    reason = "need 3 pairs" if n < 3 else "singular covariance"
-                    group_labels.append((None, f"{group}: ellipse unavailable ({reason})", group))
-                if n:
-                    group_labels.append((label_anchor, f"{group} (n={n})", group))
-
-            axis.autoscale_view()
-            axis.margins(x=0.3, y=0.3)
-            missing = []
-            for anchor, label, group in group_labels:
-                if anchor is None:
-                    missing.append(label)
-                else:
-                    axis.annotate(
-                        label, xy=anchor, xytext=(6, -7 if group == "HR" else 7),
-                        textcoords="offset points", ha="left",
-                        va="top" if group == "HR" else "bottom", fontsize=9,
-                        color=colors[group],
-                    )
-            if missing:
-                axis.text(0.02, 0.02, "\n".join(missing), transform=axis.transAxes,
-                          fontsize=7, va="bottom", color="#555555")
-
-            axis.spines[["top", "right"]].set_visible(False)
-            axis.spines[["left", "bottom"]].set_color("#777777")
-            axis.tick_params(direction="in", length=4, colors="#444444", labelsize=9)
-            axis.set_xlabel("Awake")
-            axis.set_ylabel("Sleep")
-            axis.text(
-                -0.14, 1.35, letter, transform=axis.transAxes,
-                fontsize=13, fontweight="bold", va="top",
-            )
-            axis.text(0, 1.35, title, transform=axis.transAxes,
-                      fontsize=10, fontweight="bold", va="top")
-            axis.text(0.2, 1.21, "\n".join(notes), transform=axis.transAxes,
-                      fontsize=9, va="top", linespacing=1.4)
-        figure.subplots_adjust(left=0.09, right=0.97, bottom=0.09, top=0.84,
-                               hspace=0.9, wspace=0.35)
-        self.ellipse_canvas.draw_idle()
-
-
     def prepare_close(self):
         self.closing = True
+        self.results_dialog.close()
         if self.worker is not None:
             self.worker.requestInterruption()

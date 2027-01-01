@@ -14,7 +14,7 @@ from visuals.group_analysis.ui import CohortAnalysisPanel
 class CohortWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HR vs LR Cohort Analysis")
+        self.setWindowTitle("Cohort Analysis")
         self.resize(1200, 800)
         self.panel = CohortAnalysisPanel()
         self.setCentralWidget(self.panel)
